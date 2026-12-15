@@ -4,6 +4,8 @@ import React, { useState, useEffect, useRef, useMemo } from "react";
 import Image from "next/image";
 import Checkbox from "./Checkbox";
 import dropdownIcon from "@/assets/svg/dropdown-icon.svg";
+import { useTranslation } from "react-i18next";
+import { useOverlayTransition } from "@/hooks/useOverlayTransition";
 
 const MultiSelectDropdown = ({
   options = [],
@@ -13,21 +15,27 @@ const MultiSelectDropdown = ({
   placeholder = "--Select--",
   className = "",
 }) => {
+  const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const dropdownRef = useRef(null);
   const inputRef = useRef(null);
+  const { shouldRender, transitionStyle, dropdownTransitionClassName } = useOverlayTransition(isOpen, false);
 
   const matches = (a, b) => String(a) === String(b);
 
+  const displayPlaceholder = useMemo(() => {
+    return placeholder === "--Select--" ? t("filter.select") : placeholder;
+  }, [placeholder, t]);
+
   const displayLabel = useMemo(() => {
-    if (selectedValues.length === 0) return placeholder;
+    if (selectedValues.length === 0) return displayPlaceholder;
     if (selectedValues.length === 1) {
       const option = options.find((opt) => matches(opt.value, selectedValues[0]));
-      return option ? option.label : placeholder;
+      return option ? option.label : displayPlaceholder;
     }
-    return `${selectedValues.length} selected`;
-  }, [selectedValues, options, placeholder]);
+    return t("filter.selectedCount", { count: selectedValues.length });
+  }, [selectedValues, options, displayPlaceholder, t]);
 
   const filteredOptions = useMemo(() => {
     if (!searchTerm) return options;
@@ -101,15 +109,16 @@ const MultiSelectDropdown = ({
         />
       </div>
 
-      {isOpen && !disabled && (
+      {shouldRender && !disabled && (
         <div
-          className="absolute z-50 w-full bg-white border border-[#E5E7EB] rounded-b-[6px] shadow-lg"
+          className={`absolute z-50 w-full bg-white border border-[#E5E7EB] rounded-b-[6px] shadow-lg origin-top ${dropdownTransitionClassName}`}
           style={{
             top: "32px",
             left: "0px",
             filter: "drop-shadow(0px 4px 16px rgba(0, 0, 0, 0.1))",
             maxHeight: "200px",
             overflowY: "auto",
+            ...transitionStyle,
           }}>
           {filteredOptions.length > 0 ? (
             filteredOptions.map((option) => {
@@ -131,7 +140,7 @@ const MultiSelectDropdown = ({
               );
             })
           ) : (
-            <div className="flex items-center justify-center h-8 text-gray-400 text-[10px]">No results found</div>
+            <div className="flex items-center justify-center h-8 text-gray-400 text-[10px]">{t("filter.noResults")}</div>
           )}
         </div>
       )}

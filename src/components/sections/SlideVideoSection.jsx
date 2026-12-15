@@ -7,6 +7,10 @@ import VideoPlayer from "../VideoPlayer";
 import Image from "next/image";
 import ResultModal from "../modals/ResultModal";
 import FeedbackModal from "../modals/FeedbackModal";
+import { useTranslation } from "react-i18next";
+import { showToast } from "@/utils/toast";
+import { isSlideVideoCompleted } from "@/utils/videoProgress";
+import { canAccessFinalAssessment, isAssessmentValid, isAssessmentCompleted } from "@/utils/assessmentProgress";
 
 const SlideVideoSection = React.forwardRef(
   (
@@ -26,8 +30,9 @@ const SlideVideoSection = React.forwardRef(
     },
     ref
   ) => {
+    const { t } = useTranslation();
     const dispatch = useDispatch();
-    const { currentVideoIndex, currentVideoTime, slideNumbers } = useSelector((state) => state.video);
+    const { currentVideoIndex, currentVideoTime, slideNumbers, completedAssessmentIds = [] } = useSelector((state) => state.video);
     const slideVideoRef = useRef(null);
     const preloadSlideVideoRef = useRef(null);
     const videoPlayerContainerRef = useRef(null);
@@ -215,7 +220,7 @@ const SlideVideoSection = React.forwardRef(
           {/* Slide Numbers Image Overlay */}
           {slideImage && isQuestionMode && showQueryRelatedSlides && (
             <div className="absolute inset-0 z-40 bg-black bg-opacity-50 flex items-center justify-center">
-              <Image src={slideImage} alt="Slide reference" fill className="object-fill" />
+              <Image src={slideImage} alt="Slide reference" fill className="object-fill" unoptimized priority />
             </div>
           )}
           {/* Overlay Image */}
@@ -244,7 +249,8 @@ const SlideVideoSection = React.forwardRef(
             showRemainingDuration={true}
             onVideoEnd={() => {
               const currentVideo = videos[currentVideoIndex];
-              const currentVideoAssessmentId = currentVideo?.slide_assessments?.[0]?.id;
+              const validSlideAssessment = currentVideo?.slide_assessments?.find(isAssessmentValid);
+              const currentVideoAssessmentId = validSlideAssessment?.id;
               if (currentVideoAssessmentId) {
                 dispatch(setSelectedAssessmentId(currentVideoAssessmentId));
                 setAutoPlayEnabled(true);
@@ -256,12 +262,39 @@ const SlideVideoSection = React.forwardRef(
                 setAutoPlayEnabled(true);
               } else {
                 // Last video
-                const isFinalAssessmentPresent =
-                  assessmentDetails && assessmentDetails.length > 0 && assessmentDetails[0].id;
-                if (!isFinalAssessmentPresent) {
+                const canAccessFinal = canAccessFinalAssessment({
+                  videos,
+                  assessmentDetails,
+                  presentationId,
+                  completedAssessmentIds,
+                });
+
+                if (!canAccessFinal) {
+                  const firstIncompleteIdx = videos.findIndex(
+                    (v) =>
+                      !isSlideVideoCompleted(v.slide, videos, presentationId) ||
+                      (v.slide_assessments || [])
+                        .filter(isAssessmentValid)
+                        .some((a) => !isAssessmentCompleted(a, presentationId, completedAssessmentIds))
+                  );
+                  if (firstIncompleteIdx !== -1 && onVideoIndexChange) {
+                    onVideoIndexChange(firstIncompleteIdx);
+                  }
+                  showToast.info(t("lectures.completeAllSlidesForAssessment") || "Please complete all previous slides before taking the final assessment.");
+                  return;
+                }
+
+                const isFinalValid =
+                  assessmentDetails &&
+                  assessmentDetails.length > 0 &&
+                  isAssessmentValid(assessmentDetails[0]) &&
+                  assessmentDetails[0].id;
+                if (!isFinalValid) {
                   setShowResultModal(true);
                 }
-                dispatch(setSelectedAssessmentId(assessmentId));
+                if (isFinalValid && assessmentId) {
+                  dispatch(setSelectedAssessmentId(assessmentId));
+                }
               }
             }}
           />
@@ -287,9 +320,31 @@ const SlideVideoSection = React.forwardRef(
     }
 
     if (!videos?.[videoIndex]?.slide_video) {
+      // No slide recording (not made yet, or it failed): show the slide itself while the trainer plays
+      const stillImage = videos?.[videoIndex]?.slide_image_url;
+      if (stillImage) {
+        return (
+          <div className="w-full h-full bg-white rounded-xl overflow-hidden relative">
+            {slideImage && isQuestionMode && showQueryRelatedSlides && (
+              <div className="absolute inset-0 z-40 bg-black bg-opacity-50 flex items-center justify-center">
+                <Image src={slideImage} alt="Slide reference" fill className="object-fill" unoptimized priority />
+              </div>
+            )}
+            <Image
+              key={`slide-image-${videoIndex}`}
+              src={stillImage}
+              alt={videos[videoIndex].title || `Slide ${videos[videoIndex].slide}`}
+              fill
+              className="object-fill"
+              unoptimized
+              priority
+            />
+          </div>
+        );
+      }
       return (
         <div className="w-full h-full bg-gray-100 rounded-xl flex items-center justify-center">
-          <p className="text-gray-500">No slide video available</p>
+          <p className="text-gray-500">{t("lectures.noSlideVideo")}</p>
         </div>
       );
     }
@@ -300,14 +355,14 @@ const SlideVideoSection = React.forwardRef(
           <div className="absolute inset-0 bg-gray-900 bg-opacity-75 flex items-center justify-center z-10">
             <div className="text-white text-center">
               <div className="w-8 h-8 border-2 border-white border-t-transparent rounded-full animate-spin mx-auto mb-2"></div>
-              <p className="text-sm">Loading slide video...</p>
+              <p className="text-sm">{t("lectures.loadingSlideVideo")}</p>
             </div>
           </div>
         )}
         {/* Slide Numbers Image Overlay */}
         {slideImage && isQuestionMode && showQueryRelatedSlides && (
           <div className="absolute inset-0 z-40 bg-black bg-opacity-50 flex items-center justify-center">
-            <Image src={slideImage} alt="Slide reference" fill className="object-fill" />
+            <Image src={slideImage} alt="Slide reference" fill className="object-fill" unoptimized priority />
           </div>
         )}
         {/* Overlay Image */}

@@ -2,16 +2,14 @@ import React from "react";
 import rating_success from "@/assets/svg/rating_success.svg";
 import close_icon from "@/assets/svg/close.svg";
 import Image from "next/image";
+import { useTranslation } from "react-i18next";
+import Modal from "@/components/common/Modal";
 
 const RatingSuccessModal = ({ isOpen, onClose }) => {
-  if (!isOpen) return null;
+  const { t } = useTranslation();
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      {/* Backdrop */}
-      <div className="absolute inset-0 bg-black bg-opacity-50" onClick={onClose} />
-
-      {/* Modal */}
+    <Modal isOpen={isOpen} onClose={onClose} size="custom" className="!p-0 !bg-transparent shadow-none">
       <div className="relative bg-white rounded-2xl shadow-xl w-full md:w-[420px] mx-4 md:mx-0">
         {/* Close Button */}
         <button onClick={onClose} className="cursor-pointer absolute top-4 right-4 w-6 h-6 ">
@@ -29,11 +27,11 @@ const RatingSuccessModal = ({ isOpen, onClose }) => {
               {/* Text Content */}
               <div className="flex flex-col items-center gap-2 text-center">
                 <h2 className="font-lato font-bold text-2xl text-primary-text leading-[100%] tracking-[0%]">
-                  Rating Submitted
+                  {t("feedback.ratingSubmitted")}
                 </h2>
 
                 <p className="font-lato font-normal text-base text-primary-text-muted leading-[100%] tracking-[0%]">
-                  Thank you! Your feedback has been recorded.
+                  {t("feedback.feedbackRecorded")}
                 </p>
               </div>
             </div>
@@ -42,12 +40,12 @@ const RatingSuccessModal = ({ isOpen, onClose }) => {
             <button
               onClick={onClose}
               className="cursor-pointer bg-accent hover:bg-accent-dark text-light font-semibold text-base px-16 py-3 rounded-full transition-colors min-w-[219px] h-10 flex items-center justify-center">
-              Close
+              {t("feedback.close")}
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 };
 

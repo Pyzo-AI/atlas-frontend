@@ -1,73 +1,123 @@
 "use client";
 import React, { useState, useRef, useEffect } from "react";
-import Link from "next/link";
-import { useRouter, usePathname } from "next/navigation";
-import logo from "@/assets/svg/pyzo-atlas-logo.svg";
+import { usePathname } from "next/navigation";
 import { decodeJWT } from "@/utils/jwt";
-import user_icon from "@/assets/svg/user-icon.svg";
-import { trackLogout } from "@/utils/authTracking";
+import { getAuthTokens } from "@esmagico/pyzo-auth-sdk";
+import { logout } from "@/utils/auth";
 import Image from "next/image";
 import hamburger from "@/assets/svg/hamburger.svg";
-import logout_icon from "@/assets/svg/logout.svg";
-import reset_password_icon from "@/assets/svg/reset-password.svg";
-import { useForgotPasswordMutation } from "@/store/api/authApi";
-import { toast } from "react-toastify";
-import PasswordResetModal from "@/components/ui/auth/PasswordResetModal";
+import logo from "@/assets/svg/pyzo-atlas-logo.svg";
 import LogoutModal from "@/components/ui/auth/LogoutModal";
-import { FiChevronDown } from "react-icons/fi";
+import logoutIcon from "@/assets/svg/logout.svg";
 import NotificationDrawer from "./NotificationDrawer";
 import notification from "@/assets/svg/notification.svg";
 import { useNotifications } from "@/hooks/useNotifications";
+import { useTranslation } from "react-i18next";
+import { useGetOrganizationConfigQuery } from "@/store/api/organizationsApi";
+import { useSidebar } from "./LayoutWrapper";
+import { useOverlayTransition } from "@/hooks/useOverlayTransition";
+import { useGetMyProfileQuery } from "@/store/api/profileApi";
+import { getInitials } from "@/utils/initials";
+import { LuPanelLeftClose, LuPanelLeftOpen, LuUserRound } from "react-icons/lu";
+import ProfileDrawer from "./ProfileDrawer";
 
-const navigation = [
-  // { name: "Home", href: "/" },
-  // { name: "Assessment", href: "/assessment" },
-  // { name: 'Resources', href: '/' },
-  // { name: 'Community', href: '/' },
-];
+/**
+ * Org brand logo shown beside the account avatar, like Google's org chip.
+ * Optional: only rendered when the org has a logo (central Settings → General,
+ * returned as organization.logo_url by GET users/me).
+ */
+function OrgLogo({ src, name, onError }) {
+  return (
+    <span className="hidden sm:flex h-7 items-center rounded-[8px] bg-white px-1.5 shrink-0">
+      <Image
+        src={src}
+        alt={name ? `${name} logo` : "Organization logo"}
+        width={96}
+        height={24}
+        unoptimized
+        onError={onError}
+        className="h-6 w-auto max-w-[110px] object-contain rounded-[4px]"
+      />
+    </span>
+  );
+}
 
+/** Account-menu avatar: the profile photo when set, initials otherwise (as in Central's Header). */
+function HeaderAvatar({ name, src, size, fontSize }) {
+  if (src) {
+    return (
+      <Image
+        src={src}
+        alt={name}
+        width={size}
+        height={size}
+        unoptimized
+        className="rounded-full object-cover shrink-0"
+        style={{ width: size, height: size }}
+      />
+    );
+  }
+  return (
+    <span className="shrink-0 flex items-center justify-center rounded-full bg-primary" style={{ width: size, height: size }}>
+      <span className="font-lato font-semibold text-white text-center" style={{ fontSize }}>
+        {getInitials(name) || "?"}
+      </span>
+    </span>
+  );
+}
+
+// Visual chrome (48px height, avatar-initials dropdown, collapse toggle)
+// ported from pyzo-central-frontend's Header.tsx so switching tabs between
+// PYZO products doesn't feel like a different app. Notification bell +
+// org-config gating stay Atlas's own, real functionality.
 const Header = ({ onMenuClick }) => {
-  const router = useRouter();
   const pathname = usePathname();
+  const { isSidebarCollapsed, toggleSidebarCollapse, shouldHideSidebar } = useSidebar();
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isNotificationOpen, setIsNotificationOpen] = useState(false);
   const [userInfo, setUserInfo] = useState({ name: "", email: "" });
   const [isLoggingOut, setIsLoggingOut] = useState(false);
-  const [forgotPassword, { isLoading: isResetLoading }] = useForgotPasswordMutation();
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
-  const [showResetModal, setShowResetModal] = useState(false);
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
   const dropdownRef = useRef(null);
   const [token, setToken] = useState(null);
-  const { notifications, unreadCount, markAsRead, refresh, loadMore, hasMore, loading } = useNotifications(token);
+  const { notifications, unreadCount, markAsRead, loadMore, hasMore, loading, error: notificationsError } =
+    useNotifications(token);
+  const { t } = useTranslation();
+  const { shouldRender, transitionStyle, dropdownTransitionClassName } = useOverlayTransition(isDropdownOpen, false);
 
-useEffect(() => {
-  if (
-    typeof window !== "undefined" &&
-    typeof Notification !== "undefined" &&
-    Notification.permission === "default"
-  ) {
-    Notification.requestPermission();
-  }
-}, []);
+  const { data: orgConfig } = useGetOrganizationConfigQuery(undefined, {
+    skip: !token,
+  });
+  // The token's name only refreshes on the next token, so prefer the profile
+  // (updated immediately after an edit) and fall back to the token's values.
+  const { data: profile } = useGetMyProfileQuery(undefined, { skip: !token });
+  const displayName = profile?.full_name || userInfo.name;
+  const displayEmail = profile?.email || userInfo.email;
+  const avatarUrl = profile?.avatar_url ?? null;
+  const [failedLogoUrl, setFailedLogoUrl] = useState(null);
+  const profileLogoUrl = profile?.organization?.logo_url ?? null;
+  // A broken/unreachable logo is hidden so the header falls back to the plain avatar.
+  const orgLogoUrl = profileLogoUrl !== failedLogoUrl ? profileLogoUrl : null;
 
   useEffect(() => {
-    const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.get("reset_pending") === "true") {
-      setShowResetModal(true);
+    if (
+      typeof window !== "undefined" &&
+      typeof Notification !== "undefined" &&
+      Notification.permission === "default"
+    ) {
+      Notification.requestPermission();
     }
   }, []);
 
-  const hideSidebarRoutes = ["/lectures/", "/assessment/", "/login"];
-  const shouldHideMenuButton = hideSidebarRoutes.some((route) => pathname.includes(route));
-
   useEffect(() => {
-    const tokens = JSON.parse(localStorage.getItem("trainboost_tokens") || "{}");
+    const tokens = getAuthTokens() || {};
     if (tokens.access_token) {
       setToken(tokens.access_token);
       const decoded = decodeJWT(tokens.access_token);
       if (decoded) {
         setUserInfo({
-          name: decoded.name || decoded.preferred_username || "User",
+          name: decoded.name || decoded.preferred_username || t("header.user"),
           email: decoded.email || "",
         });
       }
@@ -87,20 +137,9 @@ useEffect(() => {
     };
   }, []);
 
-  const handleResetPassword = async () => {
-    if (!userInfo.email || isResetLoading) return;
-    try {
-      await forgotPassword({ email: userInfo.email }).unwrap();
-      setIsDropdownOpen(false);
-      toast.success("Password reset link sent successfully.");
-
-      const url = new URL(window.location.href);
-      url.searchParams.set("reset_pending", "true");
-      window.history.pushState({}, "", url.toString());
-      setShowResetModal(true);
-    } catch (error) {
-      toast.error(error?.data?.error || error?.data?.message || "Failed to initiate reset password.");
-    }
+  const openProfile = () => {
+    setIsDropdownOpen(false);
+    setIsProfileOpen(true);
   };
 
   const handleLogoutClick = () => {
@@ -110,28 +149,29 @@ useEffect(() => {
 
   const confirmLogout = async () => {
     setIsLoggingOut(true);
-    setIsLogoutModalOpen(false);
-    const tokens = JSON.parse(localStorage.getItem("trainboost_tokens") || "{}");
-    let userId = null;
-    if (tokens.access_token) {
-      const decoded = decodeJWT(tokens.access_token);
-      userId = decoded?.sub;
-    }
-    if (userId) {
-      trackLogout(userId);
-    }
-    localStorage.removeItem("trainboost_tokens");
     localStorage.removeItem("trainboost_conversation_history");
     setIsDropdownOpen(false);
-    router.push("/login");
+    // logout() redirects to loginUrl once it's done, so this only resolves —
+    // and the modal only closes — after that navigation would already be
+    // underway; kept for the (rare) case it doesn't. Keep the spinner up a
+    // bit past whatever the call itself took, so a fast response doesn't
+    // just flash it for a frame.
+    await logout("/login");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    setIsLoggingOut(false);
+    setIsLogoutModalOpen(false);
   };
+
+  const hideMenuButton = orgConfig?.disable_sidebar || shouldHideSidebar;
 
   return (
     <header
-      className={`fixed top-0 right-0 h-12 flex items-center justify-between whitespace-nowrap border-b border-solid border-b-[#E5E7EB] px-4 md:px-5 bg-white backdrop-blur-sm z-50 ${shouldHideMenuButton ? "left-0" : "left-0 md:left-[200px]"} ${pathname.startsWith("/lectures") ? "hidden lg:flex" : ""}`}>
-      <div className="flex items-center gap-2 md:gap-3 md:flex-1">
-        {/* Mobile Menu Button - Hidden on certain routes */}
-        {!shouldHideMenuButton && (
+      className={`fixed top-0 right-0 h-12 flex items-center justify-between whitespace-nowrap border-b border-[#E5E7EB] px-4 md:px-6 bg-white z-[120] transition-all duration-300 ${
+        hideMenuButton ? "left-0" : isSidebarCollapsed ? "left-0 md:left-[70px]" : "left-0 md:left-[200px]"
+      } ${pathname.startsWith("/lectures") ? "hidden lg:flex" : ""}`}>
+      <div className="flex items-center gap-2 md:gap-4">
+        {/* Mobile Menu Button */}
+        {!hideMenuButton && (
           <button
             onClick={onMenuClick}
             className="md:hidden p-1.5 rounded-md hover:bg-gray-100 transition-colors"
@@ -140,104 +180,128 @@ useEffect(() => {
           </button>
         )}
 
-        {/* Logo - Always visible on mobile, visible on desktop for /lectures page */}
-        <div
-          className={`cursor-pointer ${pathname.includes("/lectures/") ? "" : "md:hidden"}`}
-          onClick={() => router.push("/")}>
-          <Image src={logo} height={28} width={103} alt="Pyzo Logo" />
-        </div>
+        {/* Sidebar Collapse Toggle — desktop only */}
+        {!hideMenuButton && (
+          <button
+            onClick={toggleSidebarCollapse}
+            // Same toggle as pyzo-central-frontend: panel icon whose chevron shows which way the click goes.
+            className="hidden md:flex -ml-[10px] p-1.5 text-[#475569] hover:bg-gray-100 rounded-md transition-colors cursor-pointer"
+            aria-label={isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            title={isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+          >
+            {isSidebarCollapsed ? (
+              <LuPanelLeftOpen className="w-[18px] h-[18px]" strokeWidth={1.25} aria-hidden="true" />
+            ) : (
+              <LuPanelLeftClose className="w-[18px] h-[18px]" strokeWidth={1.25} aria-hidden="true" />
+            )}
+          </button>
+        )}
+
+        {/* Sidebar is hidden on the lecture player — keep branding visible here instead. */}
+        {pathname.includes("/lectures/") && !orgConfig?.disable_logo && (
+          <Image src={logo} height={18} width={66} alt="Pyzo Logo" />
+        )}
       </div>
 
       <div className="flex items-center gap-4">
-        <nav className="flex items-center gap-5">
-          {navigation.map((item) => {
-            const isActive = pathname === item.href;
-            return (
-              <Link
-                key={item.name}
-                href={item.href}
-                className={`font-lato font-semibold text-[14px] leading-[100%] tracking-[0.02em] ${
-                  isActive ? "text-primary " : "text-primary-text hover:text-primary"
-                }`}>
-                {item.name}
-              </Link>
-            );
-          })}
-        </nav>
-
         {/* Notification Icon */}
+        {!orgConfig?.disable_notification && (
+          <div
+            className="flex items-center justify-center w-10 h-10 rounded-lg cursor-pointer hover:bg-gray-50 transition-colors p-2"
+            onClick={() => setIsNotificationOpen(true)}>
+            <div className="relative w-6 h-6 flex items-center justify-center">
+              <Image src={notification} alt="Notification" width={18} height={18} className="object-contain" />
+              {unreadCount > 0 && (
+                <div className="absolute left-[13px] top-[-3px] flex flex-col justify-center items-center px-1.5 py-0.5 bg-[#FF7676] rounded-[4px] min-w-[14px] h-[14px] z-10">
+                  <span className="font-lato font-semibold text-[10px] leading-tight text-white">{unreadCount}</span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Avatar + dropdown */}
         <div
-          className="flex items-center justify-center w-10 h-10 rounded-lg cursor-pointer hover:bg-gray-50 transition-colors p-2"
-          onClick={() => setIsNotificationOpen(true)}>
-          <div className="relative w-6 h-6 flex items-center justify-center">
-            <Image src={notification} alt="Notification" width={18} height={18} className="object-contain" />
-            {unreadCount > 0 && (
-              <div className="absolute left-[13px] top-[-3px] flex flex-col justify-center items-center px-1.5 py-0.5 bg-[#FF7676] rounded-[4px] min-w-[14px] h-[14px] z-10">
-                <span className="font-lato font-semibold text-[10px] leading-tight text-white">{unreadCount}</span>
+          className={
+            orgLogoUrl
+              ? "flex items-center sm:gap-1.5 sm:rounded-full sm:border sm:border-[#CBD5E1] sm:py-0.5 sm:pl-1.5 sm:pr-0.5"
+              : "flex items-center"
+          }>
+          {orgLogoUrl && (
+            <OrgLogo
+              src={orgLogoUrl}
+              name={profile?.organization?.name || ""}
+              onError={() => setFailedLogoUrl(orgLogoUrl)}
+            />
+          )}
+          <div className="relative" ref={dropdownRef}>
+            <button
+              type="button"
+              aria-label="Account menu"
+              className="w-7 h-7 shrink-0 flex items-center justify-center rounded-full cursor-pointer transition-opacity hover:opacity-90"
+              onClick={() => setIsDropdownOpen(!isDropdownOpen)}>
+              <HeaderAvatar name={displayName} src={avatarUrl} size={28} fontSize={12} />
+            </button>
+
+            {shouldRender && (
+              <div
+                className={`absolute right-0 top-[calc(100%+2px)] w-[240px] origin-top-right bg-white border border-[#E7E9EE] rounded-[12px] flex flex-col z-[70] ${dropdownTransitionClassName}`}
+                style={{ boxShadow: "0px 1px 4px rgba(0,0,0,0.04), 0px 4px 16px rgba(0,0,0,0.08)", ...transitionStyle }}>
+                {/* User info — opens the profile drawer */}
+                <button
+                  type="button"
+                  onClick={openProfile}
+                  className="flex items-center gap-3 px-4 py-3 w-full text-left rounded-t-[12px] cursor-pointer hover:bg-gray-50 transition-colors">
+                  <HeaderAvatar name={displayName} src={avatarUrl} size={32} fontSize={13} />
+                  <div className="flex flex-col gap-1 overflow-hidden">
+                    <div className="font-lato font-bold text-[13px] leading-[16px] text-[#1E293B] truncate">
+                      {displayName}
+                    </div>
+                    {displayEmail && (
+                      <div className="font-lato font-normal text-[12px] leading-[14px] text-[#64748B] truncate">
+                        {displayEmail}
+                      </div>
+                    )}
+                  </div>
+                </button>
+
+                <div className="w-full h-px bg-[#F1F5F9]" />
+
+                <button
+                  type="button"
+                  onClick={openProfile}
+                  className="flex items-center gap-1.5 px-4 py-3 w-full cursor-pointer hover:bg-gray-50 transition-colors">
+                  <LuUserRound className="w-4 h-4 text-[#475569]" />
+                  <span className="font-lato font-medium text-[12px] leading-[14px] text-[#1E293B]">
+                    {t("header.viewProfile")}
+                  </span>
+                </button>
+
+                <div className="w-full h-px bg-[#F1F5F9]" />
+
+                <button
+                  onClick={handleLogoutClick}
+                  disabled={isLoggingOut}
+                  className="flex items-center gap-1 px-4 py-3 w-full cursor-pointer hover:bg-gray-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+                  <Image src={logoutIcon} alt="logout-icon" width={16} height={16} unoptimized />
+                  <span className="font-lato font-medium text-[12px] leading-[14px] text-[#E05345]">
+                    {isLoggingOut ? t("header.signingOut") : t("header.logOut")}
+                  </span>
+                </button>
               </div>
             )}
           </div>
         </div>
-
-        <div className="relative" ref={dropdownRef}>
-          <div
-            className="flex items-center gap-1 cursor-pointer py-[5px] px-[5px] bg-white border border-[#E3E7EF] rounded-full hover:bg-gray-50 transition-colors"
-            onClick={() => setIsDropdownOpen(!isDropdownOpen)}>
-            <Image src={user_icon} alt="user-icon" width={22} height={22} />
-            <span className="hidden lg:block font-mulish font-semibold text-[12px] leading-[15px] text-[#1D1F2C]">
-              {userInfo.name || "User"}
-            </span>
-            <FiChevronDown
-              className={`hidden lg:block w-4 h-4 text-[#4A4C56] transition-transform duration-200 ${isDropdownOpen ? "rotate-180" : ""}`}
-            />
-          </div>
-
-          {isDropdownOpen && (
-            <div className="absolute right-0 mt-2 w-[244px] bg-white border border-[#ECECEC] shadow-[0px_3px_8px_rgba(0,0,0,0.12)] rounded-[10px] px-3 pt-3 pb-2 flex flex-col gap-[10px] z-[70] font-lato">
-              <div className="flex items-center gap-[6px] w-full">
-                <Image src={user_icon} alt="user-icon" width={36} height={36} />
-                <div className="flex flex-col gap-[1px] overflow-hidden">
-                  <div className="text-[14px] font-semibold text-[#1D1F2C] leading-[17px] truncate">
-                    {userInfo.name}
-                  </div>
-                  {userInfo.email && (
-                    <div className="text-[12px] font-normal text-[#585858] leading-[14px] truncate">
-                      {userInfo.email}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-[10px] items-start w-full">
-                <button
-                  className="flex items-center gap-[4px] w-full cursor-pointer hover:bg-gray-50 transition-colors py-1 disabled:opacity-50"
-                  onClick={handleResetPassword}
-                  disabled={isResetLoading}>
-                  <Image src={reset_password_icon} alt="reset-password-icon" width={16} height={16} />
-                  <span className="text-[12px] font-medium text-[rgba(26,28,41,0.7)] leading-[14px]">
-                    {isResetLoading ? "Initialising..." : "Reset Password"}
-                  </span>
-                </button>
-
-                <div className="flex flex-col gap-1.5 w-full">
-                  <div className="w-full h-[1px] bg-[#E5E7EB]" />
-                  <button
-                    onClick={handleLogoutClick}
-                    disabled={isLoggingOut}
-                    className="py-1 flex items-center gap-[8px] w-full cursor-pointer hover:bg-gray-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed text-[#F04638]">
-                    <Image src={logout_icon} alt="logout-icon" width={16} height={16} />
-                    <span className="text-[12px] font-normal leading-[14px] text-[#F04638]">
-                      {isLoggingOut ? "Signing out..." : "Log Out"}
-                    </span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
       </div>
 
-      <LogoutModal isOpen={isLogoutModalOpen} onClose={() => setIsLogoutModalOpen(false)} onConfirm={confirmLogout} />
+      <LogoutModal
+        isOpen={isLogoutModalOpen}
+        onClose={() => setIsLogoutModalOpen(false)}
+        onConfirm={confirmLogout}
+        isLoggingOut={isLoggingOut}
+      />
+
+      <ProfileDrawer isOpen={isProfileOpen} onClose={() => setIsProfileOpen(false)} />
 
       <NotificationDrawer
         isOpen={isNotificationOpen}
@@ -248,17 +312,7 @@ useEffect(() => {
         hasMore={hasMore}
         loadMore={loadMore}
         loading={loading}
-      />
-
-      <PasswordResetModal
-        isOpen={showResetModal}
-        email={userInfo.email}
-        onClose={() => {
-          setShowResetModal(false);
-          const url = new URL(window.location.href);
-          url.searchParams.delete("reset_pending");
-          window.history.pushState({}, "", url.toString());
-        }}
+        error={notificationsError}
       />
     </header>
   );

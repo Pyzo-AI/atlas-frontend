@@ -1,6 +1,7 @@
 import React, { useRef } from "react";
 import VideoPlaylist from "./VideoPlaylist";
 import SlideVideoSection from "./SlideVideoSection";
+import { useTranslation } from "react-i18next";
 
 const PPTSection = React.forwardRef(
   (
@@ -37,18 +38,23 @@ const PPTSection = React.forwardRef(
         }
       },
     }));
+    const { t } = useTranslation();
+    // On mobile/phone, size against --app-height (the real visible viewport on
+    // iOS Safari) instead of vh, so the video tracks the same height as the
+    // outer landscape container. Desktop keeps vh.
+    const appH = "var(--app-height, 100dvh)";
     const effectiveHeight =
       height ||
       (isOnlyVideoMode
         ? isPhoneView
-          ? "calc(100vh - 100px)"
+          ? `calc(${appH} - 100px)`
           : isMobileView
-            ? "calc(100vh - 140px)"
+            ? `calc(${appH} - 140px)`
             : "calc(100vh - 200px)"
         : isPhoneView
-          ? "calc(100vh - 130px)"
+          ? `calc(${appH} - 148px)`
           : isMobileView
-            ? "calc(100vh - 180px)"
+            ? `calc(${appH} - 180px)`
             : "calc(100vh - 280px)");
 
     return (
@@ -111,22 +117,22 @@ const PPTSection = React.forwardRef(
                   ? "text-[16px]"
                   : "text-[20px]"
             }`}>
-            {title || (isPhoneView ? "Corporate Finance" : isMobileView ? "Corporate Finance" : "Untitled")}
+            {title || t("lectures.untitledPresentation")}
           </p>
           <p
             className={`font-semibold font-lato leading-[100%] tracking-[0.02em] m-0 ${
               isPhoneView ? "text-[8px]" : isMobileView ? "text-[12px]" : "text-[14px]"
             }`}>
-            <span className="text-primary-text-muted">By:</span>{" "}
-            {author || (isPhoneView ? "Giri Prathap" : isMobileView ? "Giri Prathap" : "Unknown")}
+            <span className="text-primary-text-muted">{t("lectures.by")}</span>{" "}
+            {author || t("lectures.unknownAuthor")}
           </p>
         </div>
 
         {/* Video Playlist Section */}
         {!isOnlyVideoMode && (
           <div
-            className={`${isOnlyVideoMode ? "flex-1 min-h-0 overflow-y-auto" : ""} ${
-              isPhoneView ? "mt-0" : isMobileView ? "mt-2" : ""
+            className={`flex-1 min-h-0 ${
+              isPhoneView ? "mt-1" : isMobileView ? "mt-2" : ""
             }`}>
             <VideoPlaylist
               videos={videos}

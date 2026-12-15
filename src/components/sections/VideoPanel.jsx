@@ -14,7 +14,7 @@ import {
 } from "@/store/features/videoSlice";
 import React, { useState, useRef, useEffect, forwardRef, useImperativeHandle } from "react";
 import { useDispatch, useSelector } from "react-redux";
-import { useRouter } from "next/navigation";
+import { useLocalizedRouter } from "@/hooks/useLocalizedRouter";
 import { useConversation } from "@elevenlabs/react";
 import { CONVERSATION_CONFIG, cleanExpiredMessages } from "@/config/conversationConfig";
 import { liveKitService } from "@/lib/livekit";
@@ -25,16 +25,20 @@ import QuestionModeAI from "./QuestionModeAI";
 import ChatUI from "./ChatUI";
 import { getUserDetailsFromToken } from "@/store/utils/token";
 import { usePostHog } from "@/hooks/usePostHog";
-import { updateVideoProgress, startVideoSession } from "@/utils/videoProgress";
+import { updateVideoProgress, startVideoSession, isSlideVideoCompleted } from "@/utils/videoProgress";
+import { canAccessFinalAssessment, isAssessmentValid, isAssessmentCompleted } from "@/utils/assessmentProgress";
 import redirecting_logo from "@/assets/svg/redirecting.svg";
 import Image from "next/image";
 import VideoPlayerContainer from "@/components/VideoPlayerContainer";
 import FeedbackModal from "../modals/FeedbackModal";
 import ResultModal from "../modals/ResultModal";
-import { useGenerateImageMutation } from "@/store/api/questionsApi";
-import { setOverlayImage, setImageLoading } from "@/store/features/imageSlice";
+import { setOverlayImage, setImageLoading, clearOverlayImage } from "@/store/features/imageSlice";
 import VideoPlaylist from "./VideoPlaylist";
-import { toast } from "react-toastify";
+import { showToast } from "@/utils/toast";
+import { toastService } from "@/utils/toastService";
+import { useTranslation } from "react-i18next";
+import { requestMicrophonePermission } from "@/utils/microphone";
+
 
 // Conversation history management for VideoPanel
 const {
@@ -104,6 +108,9 @@ const VideoPanel = forwardRef(
       showQueryRelatedSlides = false,
       assessmentDetails = [],
       enableProductRecommendations = true,
+      hideAIAssistant = false,
+      hideChatUI = false,
+      fillQuestionModeAI = false,
     },
     ref
   ) => {
@@ -126,11 +133,12 @@ const VideoPanel = forwardRef(
     const [initialVideoTime, setInitialVideoTime] = useState(0);
     const [persistentConversationHistory, setPersistentConversationHistory] = useState([]);
     const [contextSent, setContextSent] = useState(false);
+    const [liveMessages, setLiveMessages] = useState([]);
     const videoRef = useRef(null);
     const activeVideoRef = useRef(null);
-    const router = useRouter();
+    const router = useLocalizedRouter();
     const dispatch = useDispatch();
-    const [generateImage] = useGenerateImageMutation();
+    const { t } = useTranslation();
     const [createSession] = useCreateSessionMutation();
     const {
       currentVideoIndex,
@@ -140,6 +148,7 @@ const VideoPanel = forwardRef(
       currentVideoTime,
       showChat,
       productRecommendations,
+      completedAssessmentIds = [],
     } = useSelector((state) => state.video);
     const { capture } = usePostHog();
     const isQuestionModeRef = useRef(isQuestionMode);
@@ -256,25 +265,6 @@ const VideoPanel = forwardRef(
         const content = message.message;
         // Store in current session history (for ChatUI)
         if (message.source === "user") {
-          // Trigger API call for image generation only if showQueryRelatedSlides is true
-          if (showQueryRelatedSlides) {
-            dispatch(setImageLoading(true));
-            const currentVideo = videos[currentVideoIndex];
-            generateImage({
-              presentationId: parseInt(presentationId),
-              currentSlideId: currentVideo?.slide,
-              userMessage: content,
-            })
-              .unwrap()
-              .then((response) => {
-                dispatch(setOverlayImage(response.slide_image_url));
-              })
-              .catch((error) => {
-                console.log("Failed to generate image:", error);
-                dispatch(setImageLoading(false));
-              });
-          }
-
           if (content.trim() === "") return;
 
           // Track QnA interaction when user asks a question
@@ -350,7 +340,8 @@ const VideoPanel = forwardRef(
         if (liveKitAgentEnabled) {
           // LiveKit flow
           setConversationState((prev) => ({ ...prev, isLoading: true }));
-          await navigator.mediaDevices.getUserMedia({ audio: true });
+          setLiveMessages([]);
+          await requestMicrophonePermission();
 
           try {
             // Create session and connect
@@ -370,7 +361,7 @@ const VideoPanel = forwardRef(
               roomName: sessionResponse.room_name,
             });
           } catch (sessionError) {
-            toast.error("Interaction mode not available. Please try again later.");
+            toastService.showError(sessionError, "Unable to start interaction mode. Please try again.");
             dispatch(setIsQuestionMode(false));
             dispatch(setSlideNumbers([]));
             // throw sessionError;
@@ -379,7 +370,7 @@ const VideoPanel = forwardRef(
           // ElevenLabs flow
           setContextSent(false);
           setConversationState((prev) => ({ ...prev, isLoading: true }));
-          await navigator.mediaDevices.getUserMedia({ audio: true });
+          await requestMicrophonePermission();
           await conversation.startSession({
             agentId: agentId,
             userId: getUserDetailsFromToken()?.email,
@@ -485,6 +476,13 @@ const VideoPanel = forwardRef(
       pauseVideo,
       getCurrentTime: () => videoRef.current?.getCurrentTime() || 0,
       getDuration: () => videoRef.current?.getDuration() || 0,
+      // Exposed for portrait ChatUI inline panel
+      startConversation,
+      stopConversation,
+      getConversationState: () => conversationState,
+      getLiveMessages: () => liveMessages,
+      getIsJumpedOnChatFromInteractionMode: () => isJumpedOnChatFromInteractionMode,
+      setIsJumpedOnChatFromInteractionMode,
     }));
 
     // Note: Video settings are now handled by VideoPlayer component props
@@ -631,6 +629,23 @@ const VideoPanel = forwardRef(
       }
     }, [selectedAssessmentId, dispatch]);
 
+    // Pause and show a slide (agent slide_redirect, or a "Slide N" source chip in the chat)
+    const goToSlide = (targetSlideNumber) => {
+      const targetIndex = videos.findIndex((video) => String(video.slide) === String(targetSlideNumber));
+      if (targetIndex === -1) {
+        console.warn(`⚠️ [VideoPanel] no video found for slide number ${targetSlideNumber}`);
+        return;
+      }
+      console.log(`🔀 [VideoPanel] Redirecting to slide ${targetSlideNumber} at index ${targetIndex}`);
+      dispatch(setAutoPlayEnabled(false));
+      dispatch(setIsVideoPlaying(false));
+      setIsPlaying(false);
+      if (videoRef.current && !videoRef.current.paused) {
+        videoRef.current.pause();
+      }
+      dispatch(setCurrentVideoIndex(targetIndex));
+    };
+
     useEffect(() => {
       liveKitService.setOnAgentStateChanged((state) => {
         setLiveKitAgentState(state);
@@ -643,11 +658,31 @@ const VideoPanel = forwardRef(
             const decoder = new TextDecoder();
             const strData = decoder.decode(payload);
             const data = JSON.parse(strData);
+
+            // Capture live chat messages (voice transcripts + agent responses)
+            if (data.type === "user_response" || data.type === "agent_response") {
+              const now = new Date();
+              setLiveMessages((prev) => [
+                ...prev,
+                {
+                  type: data.type === "user_response" ? "question" : "answer",
+                  content: data.text,
+                  time: now.toTimeString().slice(0, 5),
+                  date: now.toISOString().split("T")[0],
+                  metadata: data.metadata || {},
+                },
+              ]);
+            }
+
             if (data.type === "status" && data.message === "call_ending") {
               if (liveKitService.isConnected()) {
                 liveKitService.disconnect();
                 dispatch(setIsQuestionMode(false));
                 dispatch(setSlideNumbers([]));
+              }
+              // Show limit reached message if reason provided
+              if (data.reason === "limit_reached") {
+                showToast.error("Your interaction time limit has been reached. Session ended.");
               }
             }
           } catch (error) {
@@ -685,9 +720,14 @@ const VideoPanel = forwardRef(
           ) {
             dispatch(setOverlayImage(null));
           }
+
+          // Navigate to the redirected slide
+          if (metadata?.type === "slide_redirect" && Array.isArray(slideNumbers) && slideNumbers.length > 0) {
+            goToSlide(slideNumbers[0]);
+          }
         });
       }
-    }, [dispatch, setSlideNumbers]);
+    }, [dispatch, setSlideNumbers, videos]);
 
     // Cleanup on unmount - disconnect LiveKit and reset question mode
     useEffect(() => {
@@ -730,7 +770,8 @@ const VideoPanel = forwardRef(
         const nextVideoIndex = currentVideoIndex + 1;
         const nextVideo = videos[nextVideoIndex];
         const currentVideo = videos[currentVideoIndex];
-        const currentVideoAssessmentId = currentVideo?.slide_assessments?.[0]?.id;
+        const validSlideAssessment = currentVideo?.slide_assessments?.find(isAssessmentValid);
+        const currentVideoAssessmentId = validSlideAssessment?.id;
         if (currentVideoAssessmentId) {
           console.log(currentVideoAssessmentId, "currentVideoAssessmentId");
           dispatch(setSelectedAssessmentId(currentVideoAssessmentId));
@@ -781,12 +822,48 @@ const VideoPanel = forwardRef(
           });
         }
       } else {
+        const currentVideo = videos[currentVideoIndex];
+        const validSlideAssessment = currentVideo?.slide_assessments?.find(isAssessmentValid);
+        const currentVideoAssessmentId = validSlideAssessment?.id;
+        if (currentVideoAssessmentId) {
+          console.log(currentVideoAssessmentId, "currentVideoAssessmentId");
+          dispatch(setSelectedAssessmentId(currentVideoAssessmentId));
+          return;
+        }
+
+        const canAccessFinal = canAccessFinalAssessment({
+          videos,
+          assessmentDetails,
+          presentationId,
+          completedAssessmentIds,
+        });
+
+        if (!canAccessFinal) {
+          const firstIncompleteIdx = videos.findIndex(
+            (v) =>
+              !isSlideVideoCompleted(v.slide, videos, presentationId) ||
+              (v.slide_assessments || [])
+                .filter(isAssessmentValid)
+                .some((a) => !isAssessmentCompleted(a, presentationId, completedAssessmentIds))
+          );
+          if (firstIncompleteIdx !== -1) {
+            dispatch(setCurrentVideoIndex(firstIncompleteIdx));
+            dispatch(setCurrentSlide(videos[firstIncompleteIdx]?.slide));
+            dispatch(setCurrentVideoTime(0));
+          }
+          showToast.info(t("lectures.completeAllSlidesForAssessment") || "Please complete all previous slides before taking the final assessment.");
+          return;
+        }
+
         // setShowRedirectPopup(true);
-        if (!isFinalAssessmentPresent) {
+        const isFinalValid = isFinalAssessmentPresent && isAssessmentValid(assessmentDetails?.[0]);
+        if (!isFinalValid) {
           setShowResultModal(true);
         }
         dispatch(setAutoPlayEnabled(false));
-        dispatch(setSelectedAssessmentId(assessmentId));
+        if (isFinalValid && assessmentId) {
+          dispatch(setSelectedAssessmentId(assessmentId));
+        }
       }
     };
 
@@ -822,7 +899,16 @@ const VideoPanel = forwardRef(
     };
 
     const handleCloseChatUI = () => {
-      if (isJumpedOnChatFromInteractionMode) {
+      if (liveKitAgentEnabled && isQuestionMode) {
+        // In LiveKit dual mode, closing chat ends the interaction mode
+        dispatch(setIsQuestionMode(false));
+        dispatch(setSlideNumbers([]));
+        if (conversationState.isConnected) {
+          liveKitService.disconnect();
+        }
+        dispatch(clearOverlayImage());
+        dispatch(setProductRecommendations([]));
+      } else if (isJumpedOnChatFromInteractionMode) {
         dispatch(setIsQuestionMode(true));
         setIsJumpedOnChatFromInteractionMode(false);
         startConversation();
@@ -890,6 +976,7 @@ const VideoPanel = forwardRef(
                 initialVideoTime={initialVideoTime}
                 autoPlayEnabled={autoPlayEnabled}
                 showRemainingDuration={isMobile}
+                interactionsDisabled={!!selectedAssessmentId}
               />
               {selectedAssessmentId && <div className="absolute inset-0 z-10" />}
             </div>
@@ -915,9 +1002,9 @@ const VideoPanel = forwardRef(
         )}
 
         {/* AI Assistant Section - Responsive */}
-        {!(isOnlyVideoMode && !agentId) && (
+        {!(isOnlyVideoMode && !agentId) && !hideAIAssistant && (
           <div
-            className={`${isMobile && isPhone ? "flex-1 min-h-0" : "h-full"} ${showChat || isQuestionMode ? "hidden" : ""} ${selectedAssessmentId ? "pointer-events-none blur-[1px]" : ""}`}>
+            className={`flex-1 min-h-0 ${showChat || isQuestionMode ? "hidden" : ""} ${selectedAssessmentId ? "pointer-events-none blur-[1px]" : ""}`}>
             <AILearningAssistant
               onStartConversation={startConversation}
               onStopConversation={stopConversation}
@@ -931,37 +1018,48 @@ const VideoPanel = forwardRef(
 
         {/* Question Mode AI - Responsive */}
         {isQuestionMode && (
-          <QuestionModeAI
-            isLoading={liveKitAgentEnabled ? liveKitAgentState === "connecting" : !conversationState.isConnected}
-            liveKitAgentEnabled={liveKitAgentEnabled}
-            liveKitAgentState={liveKitAgentState}
-            isAudioPlaying={conversation.isSpeaking}
-            isConnected={conversationState.isConnected}
-            avatarUrl={avatarUrl}
-            isMobile={isMobile && isPhone}
-            enableProductRecommendations={enableProductRecommendations}
-          />
+          <div className={fillQuestionModeAI ? "flex-1 min-h-0" : "flex-shrink-0"}>
+            <QuestionModeAI
+              isLoading={liveKitAgentEnabled ? liveKitAgentState === "connecting" : !conversationState.isConnected}
+              liveKitAgentEnabled={liveKitAgentEnabled}
+              liveKitAgentState={liveKitAgentState}
+              isAudioPlaying={conversation.isSpeaking}
+              isConnected={conversationState.isConnected}
+              avatarUrl={avatarUrl}
+              isMobile={isMobile && isPhone}
+              enableProductRecommendations={enableProductRecommendations}
+              fillHeight={fillQuestionModeAI}
+            />
+          </div>
         )}
 
-        {/* Chat UI - Responsive */}
-        {showChat && (
-          <ChatUI
-            onClose={handleCloseChatUI}
-            conversation={conversationHistory}
-            onStartConversation={startConversation}
-            onStopConversation={stopConversation}
-            isConnected={conversationState.isConnected}
-            setIsJumpedOnChatFromInteractionMode={setIsJumpedOnChatFromInteractionMode}
-            agentId={agentId}
-            isMobile={isMobile && isPhone}
-            onPauseSlideVideo={onPauseSlideVideo}
-            liveKitAgentEnabled={liveKitAgentEnabled}
-            presentationId={presentationId}
-          />
+        {/* Chat UI - Responsive (shown when chat is open OR when in interaction mode with LiveKit) */}
+        {(showChat || (isQuestionMode && liveKitAgentEnabled)) && !hideChatUI && (
+          <div className="flex-1 min-h-0">
+            <ChatUI
+              onClose={handleCloseChatUI}
+              conversation={conversationHistory}
+              onStartConversation={startConversation}
+              onStopConversation={stopConversation}
+              isConnected={conversationState.isConnected}
+              setIsJumpedOnChatFromInteractionMode={setIsJumpedOnChatFromInteractionMode}
+              agentId={agentId}
+              isMobile={isMobile && isPhone}
+              onPauseSlideVideo={onPauseSlideVideo}
+              liveKitAgentEnabled={liveKitAgentEnabled}
+              presentationId={presentationId}
+              enableSmoothScroll={false}
+              liveMessages={liveMessages}
+              hideFooter={isQuestionMode}
+              showQueryRelatedSlides={showQueryRelatedSlides}
+              currentSlideId={videos?.[currentVideoIndex]?.slide}
+              onOpenSlide={goToSlide}
+            />
+          </div>
         )}
 
-        {/* Question Mode User - Responsive */}
-        {isQuestionMode && !showChat && (
+        {/* Question Mode User - Only show for non-LiveKit (ElevenLabs) flow */}
+        {isQuestionMode && !showChat && !liveKitAgentEnabled && (
           <QuestionModeUser
             onPauseVideo={pauseVideo}
             onStartConversation={startConversation}

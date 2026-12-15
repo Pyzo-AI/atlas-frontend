@@ -1,10 +1,9 @@
-# Use the official Node.js 18 Alpine image as base
-FROM node:18-alpine AS base
+# Use the official Node.js 20 Alpine image as base
+FROM node:20-alpine AS base
 
 # Build arguments for environment variables
 ARG NEXT_PUBLIC_API_BASE_URL
 ARG NEXT_PUBLIC_LOGIN_BASE_URL
-ARG NEXT_PUBLIC_LIVEKIT_API_URL
 
 # Install dependencies only when needed
 FROM base AS deps
@@ -12,30 +11,66 @@ FROM base AS deps
 RUN apk add --no-cache libc6-compat
 WORKDIR /app
 
-# Install dependencies based on the preferred package manager
+# CHANGED: removed .npmrc from COPY — it's never committed to the repo, so this always failed.
+# It's now generated inside the RUN step below using a mounted build secret instead.
 COPY package.json package-lock.json* ./
-RUN \
+# CHANGED: token is mounted as an ephemeral env var (never written to an image layer) and used
+# to build .npmrc on the fly, then the file is removed before the layer is committed.
+RUN --mount=type=secret,id=npm_token,env=NPM_TOKEN,required=true \
+  echo "@esmagico:registry=https://npm.pkg.github.com/" > .npmrc && \
+  echo "//npm.pkg.github.com/:_authToken=$NPM_TOKEN" >> .npmrc && \
   if [ -f package-lock.json ]; then npm ci --only=production; \
   else echo "No lockfile found, using npm install..." && npm install --only=production; \
-  fi
+  fi && \
+  rm -f .npmrc
 
 # Rebuild the source code only when needed
 FROM base AS builder
 WORKDIR /app
+# CHANGED: same as above — .npmrc removed from COPY, generated via secret mount instead
 COPY package.json package-lock.json* ./
-RUN \
+RUN --mount=type=secret,id=npm_token,env=NPM_TOKEN,required=true \
+  echo "@esmagico:registry=https://npm.pkg.github.com/" > .npmrc && \
+  echo "//npm.pkg.github.com/:_authToken=$NPM_TOKEN" >> .npmrc && \
   if [ -f package-lock.json ]; then npm ci; \
   else echo "No lockfile found, using npm install..." && npm install; \
-  fi
+  fi && \
+  rm -f .npmrc
 COPY . .
 
 # Set build arguments as environment variables for the build process
 ARG NEXT_PUBLIC_API_BASE_URL
 ARG NEXT_PUBLIC_LOGIN_BASE_URL
-ARG NEXT_PUBLIC_LIVEKIT_API_URL
+ARG NEXT_PUBLIC_KEYCLOAK_BASE_URL
+ARG NEXT_PUBLIC_KEYCLOAK_REALM
+ARG NEXT_PUBLIC_KEYCLOAK_CLIENT_ID
+ARG NEXT_PUBLIC_REDIRECT_URI
+ARG NEXT_PUBLIC_KEYCLOAK_CLIENT_SECRET
 ENV NEXT_PUBLIC_API_BASE_URL=$NEXT_PUBLIC_API_BASE_URL
 ENV NEXT_PUBLIC_LOGIN_BASE_URL=$NEXT_PUBLIC_LOGIN_BASE_URL
-ENV NEXT_PUBLIC_LIVEKIT_API_URL=$NEXT_PUBLIC_LIVEKIT_API_URL
+ENV NEXT_PUBLIC_KEYCLOAK_BASE_URL=$NEXT_PUBLIC_KEYCLOAK_BASE_URL
+ENV NEXT_PUBLIC_KEYCLOAK_REALM=$NEXT_PUBLIC_KEYCLOAK_REALM
+ENV NEXT_PUBLIC_KEYCLOAK_CLIENT_ID=$NEXT_PUBLIC_KEYCLOAK_CLIENT_ID
+ENV NEXT_PUBLIC_REDIRECT_URI=$NEXT_PUBLIC_REDIRECT_URI
+ENV NEXT_PUBLIC_KEYCLOAK_CLIENT_SECRET=$NEXT_PUBLIC_KEYCLOAK_CLIENT_SECRET
+
+RUN for arg in \
+      NEXT_PUBLIC_API_BASE_URL \
+      NEXT_PUBLIC_LOGIN_BASE_URL \
+      NEXT_PUBLIC_KEYCLOAK_BASE_URL \
+      NEXT_PUBLIC_KEYCLOAK_REALM \
+      NEXT_PUBLIC_KEYCLOAK_CLIENT_ID \
+      NEXT_PUBLIC_REDIRECT_URI \
+      NEXT_PUBLIC_KEYCLOAK_CLIENT_SECRET; do \
+      eval "val=\$$arg"; \
+      if [ -z "$val" ]; then \
+        echo "=================================================================" && \
+        echo "ERROR: Required build argument '$arg' is missing!" && \
+        echo "Please pass --build-arg $arg=<value> during docker build." && \
+        echo "=================================================================" && \
+        exit 1; \
+      fi; \
+    done
 
 # Next.js collects completely anonymous telemetry data about general usage.
 # Learn more here: https://nextjs.org/telemetry
@@ -49,8 +84,22 @@ FROM base AS runner
 WORKDIR /app
 
 ENV NODE_ENV production
-# Uncomment the following line in case you want to disable telemetry during runtime.
 ENV NEXT_TELEMETRY_DISABLED 1
+
+ARG NEXT_PUBLIC_API_BASE_URL
+ARG NEXT_PUBLIC_LOGIN_BASE_URL
+ARG NEXT_PUBLIC_KEYCLOAK_BASE_URL
+ARG NEXT_PUBLIC_KEYCLOAK_REALM
+ARG NEXT_PUBLIC_KEYCLOAK_CLIENT_ID
+ARG NEXT_PUBLIC_REDIRECT_URI
+ARG NEXT_PUBLIC_KEYCLOAK_CLIENT_SECRET
+ENV NEXT_PUBLIC_API_BASE_URL=$NEXT_PUBLIC_API_BASE_URL
+ENV NEXT_PUBLIC_LOGIN_BASE_URL=$NEXT_PUBLIC_LOGIN_BASE_URL
+ENV NEXT_PUBLIC_KEYCLOAK_BASE_URL=$NEXT_PUBLIC_KEYCLOAK_BASE_URL
+ENV NEXT_PUBLIC_KEYCLOAK_REALM=$NEXT_PUBLIC_KEYCLOAK_REALM
+ENV NEXT_PUBLIC_KEYCLOAK_CLIENT_ID=$NEXT_PUBLIC_KEYCLOAK_CLIENT_ID
+ENV NEXT_PUBLIC_REDIRECT_URI=$NEXT_PUBLIC_REDIRECT_URI
+ENV NEXT_PUBLIC_KEYCLOAK_CLIENT_SECRET=$NEXT_PUBLIC_KEYCLOAK_CLIENT_SECRET
 
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
